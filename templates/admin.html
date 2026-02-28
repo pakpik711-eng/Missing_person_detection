@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Admin Console • Missing Person Finder</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Crimson+Text:ital,wght@0,400;0,600;1,400&family=Inter:wght@300;400;500;600&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+</head>
+<body>
+    <div class="global-gradient"></div>
+    <div class="admin-wrapper">
+        <header class="admin-header">
+            <div>
+                <p class="eyebrow">Operations dashboard</p>
+                <h1>Command Center Feed</h1>
+                <p class="lead">Monitor live submissions from the society reporter app. This view mirrors the terminal output so remote admins can triage matches without SSH access.</p>
+            </div>
+            <div class="admin-links">
+                <a href="/" class="btn ghost">⇠ Back to citizen portal</a>
+                <button id="refreshLogs" class="btn primary">Refresh feed</button>
+            </div>
+        </header>
+
+        <section class="admin-stats">
+            <div class="stat-card" id="totalLogs">
+                <p class="stat-label">Captured events</p>
+                <p class="stat-value">0</p>
+            </div>
+            <div class="stat-card" id="lastUpdated">
+                <p class="stat-label">Last sync</p>
+                <p class="stat-value">—</p>
+            </div>
+            <div class="stat-card">
+                <p class="stat-label">Endpoint</p>
+                <p class="stat-value">/api/report-found</p>
+            </div>
+        </section>
+
+        <section class="log-board">
+            <div class="log-header">
+                <h2>Terminal stream</h2>
+                <p class="helper-text">Newest entries appear first. Logs auto-refresh every 8 seconds.</p>
+            </div>
+            <div id="emptyState" class="empty">No activity yet. Waiting for the first report...</div>
+            <div id="logList" class="log-grid" aria-live="polite"></div>
+        </section>
+    </div>
+
+    <script>
+        const logList = document.getElementById('logList');
+        const emptyState = document.getElementById('emptyState');
+        const totalLogsEl = document.querySelector('#totalLogs .stat-value');
+        const lastUpdatedEl = document.querySelector('#lastUpdated .stat-value');
+
+        async function fetchLogs(showToast = false) {
+            try {
+                const response = await fetch('/api/terminal-logs');
+                if (!response.ok) throw new Error(response.statusText);
+                const data = await response.json();
+                const logs = Array.isArray(data) ? data : (data.logs || []);
+                if (data.error && !data.logs) throw new Error(data.error);
+                renderLogs(logs);
+
+                totalLogsEl.textContent = logs.length;
+                lastUpdatedEl.textContent = new Date().toLocaleTimeString();
+
+                if (showToast && logs.length > 0) {
+                    emptyState.textContent = 'Feed updated.';
+                    emptyState.style.display = 'none';
+                }
+            } catch (error) {
+                emptyState.style.display = 'block';
+                emptyState.textContent = 'Unable to load logs: ' + error.message;
+            }
+        }
+
+        function renderLogs(logs) {
+            logList.innerHTML = '';
+            if (!logs.length) {
+                emptyState.style.display = 'block';
+                emptyState.textContent = 'No activity yet. Submit a report from the society reporter app to see entries here.';
+                return;
+            }
+
+            emptyState.style.display = 'none';
+            logs.forEach((log, index) => {
+                const card = document.createElement('article');
+                card.className = 'log-card fade-in';
+
+                const meta = log.metadata || {};
+                const matches = meta.matches || [];
+
+                const header = document.createElement('div');
+                header.className = 'log-meta';
+                header.innerHTML = `
+                    <div>
+                        <span class="badge badge-alert">${log.title || 'Event'}</span>
+                        <h3>${meta.reporter ? `Sighted by ${meta.reporter}` : 'New activity'}</h3>
+                        <p class="meta-subline">${meta.reported_at || log.timestamp}</p>
+                    </div>
+                    <div class="timestamp-block">
+                        <span>#${index + 1}</span>
+                        <time>${log.timestamp}</time>
+                    </div>
+                `;
+
+                const layout = document.createElement('div');
+                layout.className = 'log-body';
+
+                // Reported image (found person photo)
+                if (meta.photo_url) {
+                    const photoSection = document.createElement('div');
+                    photoSection.className = 'image-section';
+                    photoSection.innerHTML = `<h4 class="image-section-title">📷 Reported Image (Found Person)</h4>`;
+                    const photo = document.createElement('img');
+                    photo.src = meta.photo_url;
+                    photo.alt = `Found person submitted by ${meta.reporter || 'reporter'}`;
+                    photo.className = 'log-photo';
+                    photoSection.appendChild(photo);
+                    layout.appendChild(photoSection);
+                }
+
+                const detailList = document.createElement('ul');
+                detailList.className = 'log-details';
+                detailList.innerHTML = `
+                    <li><span>Reporter</span><strong>${meta.reporter || '—'}</strong></li>
+                    <li><span>Contact</span><strong>${meta.contact || '—'}</strong></li>
+                    <li><span>Coordinates</span><strong>${meta.location ? `${parseFloat(meta.location.lat).toFixed(5)}, ${parseFloat(meta.location.lon).toFixed(5)}` : '—'}</strong></li>
+                    <li><span>Reported At</span><strong>${meta.reported_at || '—'}</strong></li>
+                `;
+                layout.appendChild(detailList);
+
+                card.appendChild(header);
+                card.appendChild(layout);
+
+                // Matched images section — show matched image and score
+                const matchSection = document.createElement('div');
+                matchSection.className = 'match-section';
+                const matchCount = matches.length;
+                matchSection.innerHTML = `<h4 class="section-title">🔍 Matched Images (Database)${matchCount ? ` — ${matchCount} match${matchCount !== 1 ? 'es' : ''}` : ''}</h4>`;
+
+                if (matches.length) {
+                    const matchGrid = document.createElement('div');
+                    matchGrid.className = 'match-grid';
+                    matches.forEach((match, idx) => {
+                        const matchCard = document.createElement('div');
+                        matchCard.className = 'match-card';
+                        const fileName = (match.path || '').split(/[/\\]/).pop() || `Match ${idx + 1}`;
+                        const confidencePct = (match.confidence != null ? (match.confidence * 100) : 0).toFixed(2);
+
+                        if (match.image_url) {
+                            const matchImg = document.createElement('img');
+                            matchImg.src = match.image_url;
+                            matchImg.alt = fileName;
+                            matchImg.className = 'match-image';
+                            matchImg.loading = 'lazy';
+                            matchImg.onerror = function() { this.style.display = 'none'; };
+                            matchCard.appendChild(matchImg);
+                        }
+
+                        const matchInfo = document.createElement('div');
+                        matchInfo.className = 'match-info';
+                        matchInfo.innerHTML = `
+                            <div class="match-icon">#${idx + 1}</div>
+                            <div>
+                                <p class="match-path">${fileName}</p>
+                                <p class="match-confidence"><strong>Score:</strong> ${confidencePct}%</p>
+                            </div>
+                        `;
+                        matchCard.appendChild(matchInfo);
+                        matchGrid.appendChild(matchCard);
+                    });
+                    matchSection.appendChild(matchGrid);
+
+                    const smsButton = document.createElement('button');
+                    smsButton.className = 'btn btn-sms';
+                    smsButton.innerHTML = '📱 Send SMS to +917010060078';
+                    smsButton.onclick = (e) => {
+                        e.preventDefault();
+                        sendSMS(index, smsButton);
+                    };
+                    matchSection.appendChild(smsButton);
+                } else {
+                    matchSection.innerHTML += `<p class="helper-text">No matches reported by the AI model.</p>`;
+                }
+
+                card.appendChild(matchSection);
+
+                if (log.content) {
+                    const raw = document.createElement('details');
+                    raw.className = 'raw-log';
+                    raw.innerHTML = `<summary>View raw transcript</summary><pre>${log.content}</pre>`;
+                    card.appendChild(raw);
+                }
+
+                logList.appendChild(card);
+            });
+        }
+
+        async function sendSMS(logIndex, button) {
+            if (!button) {
+                button = event?.target || document.querySelector(`.btn-sms`);
+            }
+            const originalText = button.innerHTML;
+            button.disabled = true;
+            button.innerHTML = '⏳ Sending...';
+            
+            try {
+                const response = await fetch('/api/send-sms', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({
+                        log_id: logIndex,
+                        to_phone: '+917010060078',
+                        from_phone: '+918248708548'
+                    })
+                });
+                
+                const data = await response.json();
+                
+                if (data.success) {
+                    button.innerHTML = '✅ SMS Sent!';
+                    button.style.backgroundColor = '#28a745';
+                    alert(`SMS sent successfully to ${data.to_phone}`);
+                } else {
+                    button.innerHTML = '❌ Failed';
+                    button.style.backgroundColor = '#dc3545';
+                    alert('Failed to send SMS: ' + (data.error || 'Unknown error'));
+                }
+                
+                setTimeout(() => {
+                    button.innerHTML = originalText;
+                    button.disabled = false;
+                    button.style.backgroundColor = '';
+                }, 3000);
+                
+            } catch (error) {
+                button.innerHTML = '❌ Error';
+                button.style.backgroundColor = '#dc3545';
+                alert('Error sending SMS: ' + error.message);
+                setTimeout(() => {
+                    button.innerHTML = originalText;
+                    button.disabled = false;
+                    button.style.backgroundColor = '';
+                }, 3000);
+            }
+        }
+
+        document.getElementById('refreshLogs').addEventListener('click', () => fetchLogs(true));
+        fetchLogs();
+        setInterval(fetchLogs, 8000);
+    </script>
+</body>
+</html>

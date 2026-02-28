@@ -1,0 +1,4 @@
+settings.gradle
+
+rootProject.name = "Missing Person Finder - Society App"
+include ':app'
